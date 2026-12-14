@@ -1,3 +1,42 @@
 language: java
-jdk:
-  - openjdk8
+dist: jammy
+
+# Upstream's config was only `jdk: openjdk8` with Travis' default `./gradlew assemble` / `./gradlew check`,
+# which cannot run this build: Gradle 9.1 drives a `compileJava25Java` source set (release 25), so the
+# daemon needs JDK 25, and ci/test.sh (upstream's real test entry point) exports BC_JDK8/11/17/21/25 so
+# prov and tls also run their per-JDK test tasks (test8..test25). Temurin JDKs are downloaded per job.
+# The suite is split into jobs to stay inside Travis' 50-minute job limit: core's non-PQC tests, its
+# 27 PQC AllTests suites in three jobs, prov (all JDKs), util/pkix/misc, and the remaining modules.
+env:
+  global:
+    - BC_JDK8=$HOME/jdk8
+    - BC_JDK11=$HOME/jdk11
+    - BC_JDK17=$HOME/jdk17
+    - BC_JDK21=$HOME/jdk21
+    - BC_JDK25=$HOME/jdk25
+  jobs:
+    - SEAL_LEG=core TEST_TASKS="-PexcludeTests=org.bouncycastle.pqc.* :core:test"
+    - SEAL_LEG=core-pqc-a TEST_TASKS=":core:test --tests org.bouncycastle.pqc.crypto.test.AllTests --tests org.bouncycastle.pqc.crypto.faest.AllTests --tests org.bouncycastle.pqc.crypto.hqc.AllTests --tests org.bouncycastle.pqc.crypto.lms.AllTests --tests org.bouncycastle.pqc.crypto.mayo.AllTests --tests org.bouncycastle.pqc.math.ntru.AllTests --tests org.bouncycastle.pqc.math.ntru.test.AllTests --tests org.bouncycastle.pqc.crypto.test.AllTestsHawk --tests org.bouncycastle.pqc.crypto.test.AllTestsFaest --tests org.bouncycastle.pqc.crypto.test.AllTestsCMCE"
+    - SEAL_LEG=core-pqc-b TEST_TASKS=":core:test --tests org.bouncycastle.pqc.crypto.test.AllTestsSLHDSA --tests org.bouncycastle.pqc.crypto.test.AllTestsSLHDSASigGen --tests org.bouncycastle.pqc.crypto.test.AllTestsXMSS --tests org.bouncycastle.pqc.crypto.test.AllTestsXMSSMT"
+    - SEAL_LEG=core-pqc-c TEST_TASKS=":core:test --tests org.bouncycastle.pqc.crypto.test.AllTestsSQIsign --tests org.bouncycastle.pqc.crypto.test.AllTestsSQIsignLvl5 --tests org.bouncycastle.pqc.crypto.test.AllTestsMQOM --tests org.bouncycastle.pqc.crypto.test.AllTestsMQOMCat3 --tests org.bouncycastle.pqc.crypto.test.AllTestsMQOMCat5 --tests org.bouncycastle.pqc.crypto.test.AllTestsQRUOV --tests org.bouncycastle.pqc.crypto.test.AllTestsQRUOVAes --tests org.bouncycastle.pqc.crypto.test.AllTestsQRUOVAesCat5 --tests org.bouncycastle.pqc.crypto.test.AllTestsQRUOVCat5 --tests org.bouncycastle.pqc.crypto.test.AllTestsSnova --tests org.bouncycastle.pqc.crypto.test.AllTestsSnovaSSK --tests org.bouncycastle.pqc.crypto.test.AllTestsSnovaShake --tests org.bouncycastle.pqc.crypto.test.AllTestsSnovaShakeSSK"
+    - SEAL_LEG=prov TEST_TASKS=":prov:test"
+    - SEAL_LEG=util-pkix-misc TEST_TASKS=":util:test :pkix:test :misc:test"
+    - SEAL_LEG=tls-pg-mail TEST_TASKS=":tls:test :tls-klog:test :pg:test :pgsc:test :mls:test :mail:test :jmail:test :test:test"
+
+before_install:
+  - for v in 8 11 17 21 25; do mkdir -p $HOME/jdk$v && curl -fsSL --retry 3 https://api.adoptium.net/v3/binary/latest/$v/ga/linux/x64/jdk/hotspot/normal/eclipse | tar xz -C $HOME/jdk$v --strip-components=1 && $HOME/jdk$v/bin/java -version || exit 1; done
+  - curl -fsSL --retry 3 https://codeload.github.com/bcgit/bc-test-data/tar.gz/refs/tags/r1rv86 | tar xz -C $TRAVIS_BUILD_DIR/..
+  - mv $TRAVIS_BUILD_DIR/../bc-test-data-r1rv86 $TRAVIS_BUILD_DIR/../bc-test-data
+  - export JAVA_HOME=$BC_JDK25
+  - export PATH=$JAVA_HOME/bin:$PATH
+  - export JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF8
+  - java -version
+
+install: true
+
+before_script:
+  - (while sleep 240; do echo "[seal] $SEAL_LEG still running $(date -u +%T)"; done) &
+
+script:
+  - ./gradlew --no-daemon --console=plain -s --continue --init-script ci/seal-init.gradle $TEST_TASKS
+  - cat build/seal-test-report.txt

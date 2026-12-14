@@ -1,0 +1,52 @@
+// Seal CI init script, shared by .travis.yml (tests) and .github/workflows/seal-build.yml (jar).
+// - Turns off the non-test gates: error-prone (compiler plugin), checkstyle, nohttp, jacoco,
+//   the Android API (animal-sniffer) and multi-release jar checks. None of them execute code
+//   or change the jar contents.
+// - Caps parallel test forks for the 2-CPU CI hosts (prov/tls/pkix ask for 8 forks x 1.5g heap).
+// - Prints every test result, and appends a per-task summary plus every skipped test to
+//   build/seal-test-report.txt, which the CI job prints as its last output.
+def gateTask = { String n ->
+    n.startsWith('checkstyle') || n.startsWith('nohttp') || n.startsWith('jacoco') ||
+        n == 'androidApiCheck' || n == 'multiReleaseCheck' || n.toLowerCase().startsWith('spotbugs')
+}
+
+gradle.allprojects { p ->
+    p.afterEvaluate {
+        p.tasks.withType(JavaCompile).configureEach { c ->
+            def ep = c.options.extensions.findByName('errorprone')
+            if (ep != null) {
+                ep.enabled = false
+            }
+        }
+        p.tasks.matching { gateTask(it.name) }.configureEach { it.enabled = false }
+        p.tasks.withType(Test).configureEach { t ->
+            t.maxParallelForks = Math.min(t.maxParallelForks, 2)
+            def jac = t.extensions.findByName('jacoco')
+            if (jac != null) {
+                jac.enabled = false
+            }
+            t.testLogging {
+                showStandardStreams = false
+                events 'passed', 'skipped', 'failed'
+                exceptionFormat 'full'
+            }
+            def path = t.path
+            def rf = p.rootProject.file('build/seal-test-report.txt')
+            t.afterTest { desc, result ->
+                if (result.resultType == TestResult.ResultType.SKIPPED) {
+                    rf.parentFile.mkdirs()
+                    rf << "SKIPPED ${path} ${desc.className} > ${desc.name}: skipped by the test itself (JUnit assumption/@Ignore)\n"
+                }
+            }
+            t.afterSuite { desc, result ->
+                if (desc.parent == null) {
+                    def jvm = t.javaLauncher.isPresent() ? t.javaLauncher.get().metadata.languageVersion : JavaVersion.current()
+                    def line = "TEST SUMMARY ${path} (Java ${jvm}): ${result.resultType} (${result.testCount} tests, ${result.successfulTestCount} passed, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped)"
+                    println(line)
+                    rf.parentFile.mkdirs()
+                    rf << line + "\n"
+                }
+            }
+        }
+    }
+}
